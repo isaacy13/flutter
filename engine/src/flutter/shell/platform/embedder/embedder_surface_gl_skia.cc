@@ -127,11 +127,14 @@ sk_sp<GrDirectContext> EmbedderSurfaceGLSkia::CreateResourceContext() const {
 
 // |EmbedderSurface|
 void EmbedderSurfaceGLSkia::ReleaseResourceContext() const {
-  // CreateResourceContext left the resource context current on the IO thread.
-  // A context that stays current on a thread that has exited can never be
-  // released, and keeps its display (on Windows, a D3D11 device) alive.
-  if (gl_dispatch_table_.gl_make_resource_current_callback) {
-    gl_dispatch_table_.gl_clear_current_callback();
+  if (!valid_ || !gl_dispatch_table_.gl_make_resource_current_callback) {
+    return;
+  }
+  // EGL defers destruction while a context is current. Detach it on the IO
+  // thread before that thread exits and the embedder destroys its contexts.
+  if (!gl_dispatch_table_.gl_clear_current_callback()) {
+    FML_LOG(ERROR)
+        << "Could not release the resource context from the IO thread.";
   }
 }
 
