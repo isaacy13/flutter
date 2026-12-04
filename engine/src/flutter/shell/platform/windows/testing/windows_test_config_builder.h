@@ -69,6 +69,8 @@ class WindowsConfigBuilder {
 
   void SetAccessibilityMode(FlutterDesktopAccessibilityMode accessibility_mode);
 
+  void SetImpellerSwitch(FlutterDesktopImpellerSwitch impeller_switch);
+
   // Returns a configured and initialized engine.
   EnginePtr InitializeEngine() const;
 
@@ -100,6 +102,9 @@ class WindowsConfigBuilder {
 
   FlutterDesktopAccessibilityMode accessibility_mode_ =
       FlutterDesktopAccessibilityMode::DefaultAccessibilityMode;
+
+  FlutterDesktopImpellerSwitch impeller_switch_ =
+      FlutterDesktopImpellerSwitch::DefaultImpeller;
 
   FML_DISALLOW_COPY_AND_ASSIGN(WindowsConfigBuilder);
 };

@@ -46,5 +46,63 @@ TEST(EGLManagerTest, FeatureLevel10CapLimitsToOpenGLES2) {
   EXPECT_FALSE(CanCreateGLESContext(*capped, 3));
 }
 
+// Engines must not share a display: ANGLE doesn't guard the state of a
+// display's Direct3D device across contexts.
+// See: https://github.com/flutter/flutter/issues/197347
+TEST(EGLManagerTest, ManagersHaveDisplaysOfTheirOwn) {
+  auto first = egl::Manager::Create(egl::GpuPreference::NoPreference,
+                                    /*allow_inverted_surface=*/false);
+  auto second = egl::Manager::Create(egl::GpuPreference::NoPreference,
+                                     /*allow_inverted_surface=*/false);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_NE(first->egl_display(), second->egl_display());
+
+  {
+    Microsoft::WRL::ComPtr<ID3D11Device> first_device;
+    Microsoft::WRL::ComPtr<ID3D11Device> second_device;
+    ASSERT_TRUE(first->GetDevice(first_device.GetAddressOf()));
+    ASSERT_TRUE(second->GetDevice(second_device.GetAddressOf()));
+    EXPECT_NE(first_device.Get(), second_device.Get());
+  }
+
+  // Destroying a manager leaves the others' displays alone.
+  first.reset();
+  EXPECT_TRUE(CanCreateGLESContext(*second, 2));
+}
+
+TEST(EGLManagerTest, DestroyingAManagerTerminatesItsDisplay) {
+  auto manager = egl::Manager::Create(egl::GpuPreference::NoPreference,
+                                      /*allow_inverted_surface=*/false);
+  ASSERT_NE(manager, nullptr);
+  const EGLDisplay display = manager->egl_display();
+  ASSERT_NE(::eglQueryString(display, EGL_VERSION), nullptr);
+
+  manager.reset();
+
+  // A terminated display answers no queries.
+  EXPECT_EQ(::eglQueryString(display, EGL_VERSION), nullptr);
+  ::eglGetError();  // Clear the error.
+}
+
+// ANGLE never frees a display, so managers must not leave a new one behind
+// each time an engine starts and stops.
+TEST(EGLManagerTest, DisplaysAreReused) {
+  auto manager = egl::Manager::Create(egl::GpuPreference::NoPreference,
+                                      /*allow_inverted_surface=*/false);
+  ASSERT_NE(manager, nullptr);
+  const EGLDisplay display = manager->egl_display();
+  manager.reset();
+
+  for (int i = 0; i < 3; i++) {
+    manager = egl::Manager::Create(egl::GpuPreference::NoPreference,
+                                   /*allow_inverted_surface=*/false);
+    ASSERT_NE(manager, nullptr);
+    EXPECT_EQ(manager->egl_display(), display);
+    EXPECT_TRUE(CanCreateGLESContext(*manager, 2));
+    manager.reset();
+  }
+}
+
 }  // namespace testing
 }  // namespace flutter

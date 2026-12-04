@@ -4,7 +4,7 @@
 
 #include "flutter/shell/platform/windows/egl/manager.h"
 
-#include <atomic>
+#include <mutex>
 #include <string_view>
 #include <vector>
 
@@ -47,8 +47,36 @@ void AppendMaxFeatureLevel(std::optional<D3DFeatureLevel> max_feature_level,
   attributes.push_back(static_cast<EGLint>(max_feature_level->minor));
 }
 
-// The next key that gives a manager an ANGLE display of its own.
-std::atomic<EGLint> next_display_key{1};
+// The keys that give managers ANGLE displays of their own. ANGLE never frees a
+// display, only what it holds, so the key of a terminated display is given to
+// the next manager, which then initializes that display again.
+struct DisplayKeys {
+  std::mutex mutex;
+  std::vector<EGLint> unused;
+  EGLint next = 1;
+};
+
+DisplayKeys& GetDisplayKeys() {
+  static DisplayKeys* keys = new DisplayKeys();
+  return *keys;
+}
+
+EGLint TakeDisplayKey() {
+  DisplayKeys& keys = GetDisplayKeys();
+  std::scoped_lock lock(keys.mutex);
+  if (keys.unused.empty()) {
+    return keys.next++;
+  }
+  const EGLint key = keys.unused.back();
+  keys.unused.pop_back();
+  return key;
+}
+
+void ReturnDisplayKey(EGLint key) {
+  DisplayKeys& keys = GetDisplayKeys();
+  std::scoped_lock lock(keys.mutex);
+  keys.unused.push_back(key);
+}
 
 // Appends the key of the display a manager owns. ANGLE caches displays per
 // process, keyed on a fixed set of attributes plus this key. Engines that
@@ -71,8 +99,6 @@ void AppendDisplayKey(EGLint display_key,
 
 }  // namespace
 
-int Manager::instance_count_ = 0;
-
 std::unique_ptr<Manager> Manager::Create(
     GpuPreference gpu_preference,
     bool allow_inverted_surface,
@@ -89,8 +115,6 @@ std::unique_ptr<Manager> Manager::Create(
 Manager::Manager(GpuPreference gpu_preference,
                  bool allow_inverted_surface,
                  std::optional<D3DFeatureLevel> max_feature_level) {
-  ++instance_count_;
-
   if (!InitializeDisplay(gpu_preference, allow_inverted_surface,
                          max_feature_level)) {
     return;
@@ -109,7 +133,6 @@ Manager::Manager(GpuPreference gpu_preference,
 
 Manager::~Manager() {
   CleanUp();
-  --instance_count_;
 }
 
 bool Manager::InitializeDisplay(
@@ -146,7 +169,8 @@ bool Manager::InitializeDisplay(
   // copy or multisample resolve.
   const bool request_present_path_fast = !allow_inverted_surface;
 
-  const EGLint display_key = next_display_key++;
+  display_key_ = TakeDisplayKey();
+  const EGLint display_key = display_key_;
 
   // Builds the preferred display attributes, which request ANGLE's D3D11
   // renderer. eglInitialize will only succeed with these attributes if the
@@ -386,10 +410,28 @@ void Manager::CleanUp() {
   render_context_.reset();
   resource_context_.reset();
 
+  // The display is this manager's own (see AppendDisplayKey).
+  bool terminated = true;
   if (display_ != EGL_NO_DISPLAY) {
-    // The display is this manager's own (see AppendDisplayKey).
     ::eglTerminate(display_);
+
+    // ANGLE doesn't terminate a display while one of its contexts is current
+    // on some thread; it then still answers queries.
+    terminated = ::eglQueryString(display_, EGL_VERSION) == nullptr;
+    ::eglGetError();  // Clear the error.
+    if (!terminated) {
+      FML_LOG(ERROR) << "An ANGLE display is still in use after its engine "
+                        "shut down. Its Direct3D device is leaked.";
+    }
     display_ = EGL_NO_DISPLAY;
+  }
+
+  if (display_key_ != 0) {
+    // A display that is still in use is never handed to another manager.
+    if (terminated) {
+      ReturnDisplayKey(display_key_);
+    }
+    display_key_ = 0;
   }
 }
 

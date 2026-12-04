@@ -61,6 +61,31 @@ void PumpMessage() {
   }
 }
 
+// Runs an engine with a view, shuts it down and expects that the engine's
+// ANGLE display got terminated, which frees the display's Direct3D device.
+// ANGLE can't terminate a display while one of its contexts is current on
+// some thread, so the engine has to leave none current on its threads.
+void RunAndExpectDisplayTerminated(
+    WindowsTestContext& context,
+    FlutterDesktopImpellerSwitch impeller_switch) {
+  WindowsConfigBuilder builder(context);
+  builder.SetImpellerSwitch(impeller_switch);
+  ViewControllerPtr controller{builder.Run()};
+  ASSERT_NE(controller, nullptr);
+
+  auto engine = reinterpret_cast<FlutterWindowsEngine*>(
+      FlutterDesktopViewControllerGetEngine(controller.get()));
+  ASSERT_NE(engine->egl_manager(), nullptr);
+  const EGLDisplay display = engine->egl_manager()->egl_display();
+  ASSERT_NE(::eglQueryString(display, EGL_VERSION), nullptr);
+
+  controller.reset();
+
+  // A terminated display answers no queries.
+  EXPECT_EQ(::eglQueryString(display, EGL_VERSION), nullptr);
+  ::eglGetError();  // Clear the error.
+}
+
 }  // namespace
 
 // Verify that we can fetch a texture registrar.
@@ -83,6 +108,15 @@ TEST_F(WindowsTest, LaunchMain) {
   WindowsConfigBuilder builder(context);
   ViewControllerPtr controller{builder.Run()};
   ASSERT_NE(controller, nullptr);
+}
+
+// Verify an engine frees its ANGLE display when it shuts down.
+TEST_F(WindowsTest, ShutdownTerminatesDisplayWithSkia) {
+  RunAndExpectDisplayTerminated(GetContext(), DisabledImpeller);
+}
+
+TEST_F(WindowsTest, ShutdownTerminatesDisplayWithImpeller) {
+  RunAndExpectDisplayTerminated(GetContext(), EnabledImpeller);
 }
 
 // Verify there is no unexpected output from launching main.

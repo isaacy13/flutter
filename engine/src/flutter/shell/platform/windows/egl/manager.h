@@ -123,9 +123,6 @@ class Manager {
           std::optional<D3DFeatureLevel> max_feature_level = std::nullopt);
 
  private:
-  // Number of active instances of Manager
-  static int instance_count_;
-
   // Helper function to get GPU LUID by preference.
   static std::optional<LUID> GetGpuLuidByPreference(
       DXGI_GPU_PREFERENCE preference);
@@ -157,6 +154,10 @@ class Manager {
 
   // EGL representation of native display.
   EGLDisplay display_ = EGL_NO_DISPLAY;
+
+  // The key of |display_| in ANGLE's cache of displays, or 0. Each manager has
+  // a display of its own.
+  EGLint display_key_ = 0;
 
   // EGL framebuffer configuration.
   EGLConfig config_ = nullptr;
