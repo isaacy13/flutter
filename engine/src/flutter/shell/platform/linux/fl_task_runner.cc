@@ -53,13 +53,19 @@ static void fl_task_runner_process_expired_tasks_locked(FlTaskRunner* self) {
 
   g_mutex_unlock(&self->mutex);
 
-  g_autoptr(FlEngine) engine = FL_ENGINE(g_weak_ref_get(&self->engine));
-  if (engine != nullptr) {
-    l = expired_tasks;
-    while (l != nullptr) {
-      FlTaskRunnerTask* task = static_cast<FlTaskRunnerTask*>(l->data);
-      fl_engine_execute_task(engine, &task->task);
-      l = l->next;
+  {
+    // The engine reference must be dropped before the mutex is locked again:
+    // a task can drop every other reference (e.g. by closing the view's
+    // window), and disposing the engine shuts it down, which waits for the
+    // raster thread while it may be waiting for this mutex to post a task.
+    g_autoptr(FlEngine) engine = FL_ENGINE(g_weak_ref_get(&self->engine));
+    if (engine != nullptr) {
+      l = expired_tasks;
+      while (l != nullptr) {
+        FlTaskRunnerTask* task = static_cast<FlTaskRunnerTask*>(l->data);
+        fl_engine_execute_task(engine, &task->task);
+        l = l->next;
+      }
     }
   }
 
@@ -73,20 +79,18 @@ static void fl_task_runner_tasks_did_change_locked(FlTaskRunner* self);
 // Invoked from a timeout source. Removes and executes expired tasks
 // and reschedules timeout if needed.
 static gboolean fl_task_runner_on_expired_timeout(gpointer data) {
-  FlTaskRunner* self = FL_TASK_RUNNER(data);
+  // Keep the runner alive until the mutex is released, in case a task drops
+  // the last reference (declared first, so it is released last).
+  g_autoptr(FlTaskRunner) self = FL_TASK_RUNNER(g_object_ref(data));
 
   g_autoptr(GMutexLocker) locker = g_mutex_locker_new(&self->mutex);
   (void)locker;  // unused variable
-
-  g_object_ref(self);
 
   self->timeout_source_id = 0;
   fl_task_runner_process_expired_tasks_locked(self);
 
   // reschedule timeout
   fl_task_runner_tasks_did_change_locked(self);
-
-  g_object_unref(self);
 
   return G_SOURCE_REMOVE;
 }
