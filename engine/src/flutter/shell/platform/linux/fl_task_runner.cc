@@ -173,7 +173,11 @@ void fl_task_runner_post_flutter_task(FlTaskRunner* self,
   g_cond_signal(&self->cond);
 }
 
-void fl_task_runner_wait(FlTaskRunner* self, gint64 expiry_time) {
+void fl_task_runner_wait(FlTaskRunner* task_runner, gint64 expiry_time) {
+  // Keep the runner alive until the mutex is released, in case a task drops
+  // the last reference (declared first, so it is released last).
+  g_autoptr(FlTaskRunner) self = FL_TASK_RUNNER(g_object_ref(task_runner));
+
   g_autoptr(GMutexLocker) locker = g_mutex_locker_new(&self->mutex);
   (void)locker;  // unused variable
 

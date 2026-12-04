@@ -192,4 +192,94 @@ TEST_F(FlTaskRunnerTest, StopWaitWithoutWaitIsNoOp) {
   EXPECT_EQ(executed[0], 123u);
 }
 
+struct PostTaskData {
+  FlTaskRunner* task_runner;
+  gint posted;
+};
+
+// Posts a task as the engine's raster thread does.
+static gpointer post_task_thread(gpointer user_data) {
+  PostTaskData* data = static_cast<PostTaskData*>(user_data);
+  fl_task_runner_post_flutter_task(data->task_runner, make_task(2), 0);
+  g_atomic_int_set(&data->posted, 1);
+  return nullptr;
+}
+
+// A task can drop the last reference to its engine, e.g. by closing the window
+// of the engine's view. Shutting the engine down waits for its threads, which
+// may be posting tasks, so they must be able to while the engine is disposed.
+TEST_F(FlTaskRunnerTest, TaskCanDisposeEngine) {
+  StartEngine();
+
+  g_autoptr(FlTaskRunner) task_runner =
+      FL_TASK_RUNNER(g_object_ref(fl_engine_get_task_runner(engine)));
+
+  fl_engine_get_embedder_api(engine)->RunTask =
+      MOCK_ENGINE_PROC(RunTask, ([this](auto, const FlutterTask* task) {
+                         g_clear_object(&engine);
+                         return kSuccess;
+                       }));
+
+  PostTaskData data = {task_runner, 0};
+  GThread* thread = nullptr;
+  gboolean posted_during_shutdown = FALSE;
+  fl_engine_get_embedder_api(engine)->Shutdown = MOCK_ENGINE_PROC(
+      Shutdown, ([&data, &thread, &posted_during_shutdown](auto engine) {
+        thread = g_thread_new("post-task", post_task_thread, &data);
+        gint64 deadline = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+        while (g_atomic_int_get(&data.posted) == 0 &&
+               g_get_monotonic_time() < deadline) {
+          g_usleep(G_TIME_SPAN_MILLISECOND);
+        }
+        posted_during_shutdown = g_atomic_int_get(&data.posted) != 0;
+        return kSuccess;
+      }));
+
+  fl_task_runner_post_flutter_task(task_runner, make_task(1), 0);
+
+  pump_main_loop_until([&thread]() { return thread != nullptr; });
+
+  ASSERT_NE(thread, nullptr);
+  g_thread_join(thread);
+  EXPECT_EQ(engine, nullptr);
+  EXPECT_TRUE(posted_during_shutdown);
+}
+
+// The same, for a task run by fl_task_runner_wait.
+TEST_F(FlTaskRunnerTest, WaitedTaskCanDisposeEngine) {
+  StartEngine();
+
+  g_autoptr(FlTaskRunner) task_runner =
+      FL_TASK_RUNNER(g_object_ref(fl_engine_get_task_runner(engine)));
+
+  fl_engine_get_embedder_api(engine)->RunTask =
+      MOCK_ENGINE_PROC(RunTask, ([this](auto, const FlutterTask* task) {
+                         g_clear_object(&engine);
+                         return kSuccess;
+                       }));
+
+  PostTaskData data = {task_runner, 0};
+  GThread* thread = nullptr;
+  gboolean posted_during_shutdown = FALSE;
+  fl_engine_get_embedder_api(engine)->Shutdown = MOCK_ENGINE_PROC(
+      Shutdown, ([&data, &thread, &posted_during_shutdown](auto engine) {
+        thread = g_thread_new("post-task", post_task_thread, &data);
+        gint64 deadline = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+        while (g_atomic_int_get(&data.posted) == 0 &&
+               g_get_monotonic_time() < deadline) {
+          g_usleep(G_TIME_SPAN_MILLISECOND);
+        }
+        posted_during_shutdown = g_atomic_int_get(&data.posted) != 0;
+        return kSuccess;
+      }));
+
+  fl_task_runner_post_flutter_task(task_runner, make_task(1), 0);
+  fl_task_runner_wait(task_runner, g_get_monotonic_time() + G_USEC_PER_SEC);
+
+  ASSERT_NE(thread, nullptr);
+  g_thread_join(thread);
+  EXPECT_EQ(engine, nullptr);
+  EXPECT_TRUE(posted_during_shutdown);
+}
+
 // NOLINTEND(clang-analyzer-core.StackAddressEscape)
