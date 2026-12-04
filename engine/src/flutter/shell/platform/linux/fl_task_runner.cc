@@ -165,6 +165,11 @@ static void fl_task_runner_init(FlTaskRunner* self) {
 
   self->timeout_source = g_source_new(&timeout_source_funcs, sizeof(GSource));
   g_source_set_name(self->timeout_source, "FlTaskRunner");
+  // Tasks must keep running in a main loop that one of them runs (a platform
+  // channel handler showing a dialog with gtk_dialog_run, say): GLib otherwise
+  // blocks a source for as long as it is being dispatched, and with it the UI
+  // isolate, which runs on this thread.
+  g_source_set_can_recurse(self->timeout_source, TRUE);
   g_source_set_callback(self->timeout_source, fl_task_runner_on_expired_timeout,
                         self, nullptr);
   g_source_attach(self->timeout_source, nullptr);

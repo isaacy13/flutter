@@ -404,4 +404,52 @@ TEST_F(FlTaskRunnerTest, WaitedTaskCanDisposeEngine) {
   EXPECT_TRUE(posted_during_shutdown);
 }
 
+// Tasks keep running in a main loop that a task itself runs, as a platform
+// channel handler does while it shows a GTK dialog
+// (gtk_dialog_run, gtk_native_dialog_run). The UI isolate runs on the platform
+// thread, so otherwise the whole window stops until the dialog closes.
+TEST_F(FlTaskRunnerTest, TasksRunInNestedMainLoop) {
+  g_autoptr(FlTaskRunner) task_runner = fl_task_runner_new(engine);
+
+  std::vector<uint64_t> executed;
+  gboolean ran_in_nested_loop = FALSE;
+  fl_engine_get_embedder_api(engine)->RunTask = MOCK_ENGINE_PROC(
+      RunTask, ([&executed, &ran_in_nested_loop, &task_runner](
+                    auto engine, const FlutterTask* task) {
+        executed.push_back(task->task);
+        if (task->task == 1) {
+          fl_task_runner_post_flutter_task(task_runner, make_task(2), 0);
+          // A task due later, which needs the source's ready time updated
+          // while the source is being dispatched.
+          fl_task_runner_post_flutter_task(
+              task_runner, make_task(3),
+              (g_get_monotonic_time() + 20 * G_TIME_SPAN_MILLISECOND) * 1000);
+          // Not pump_main_loop_until: it would block for good if the tasks
+          // never became ready here.
+          gint64 deadline = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+          while (executed.size() < 3 && g_get_monotonic_time() < deadline) {
+            if (!g_main_context_iteration(nullptr, FALSE)) {
+              g_usleep(G_TIME_SPAN_MILLISECOND);
+            }
+          }
+          ran_in_nested_loop = executed.size() == 3;
+        }
+        return kSuccess;
+      }));
+
+  fl_task_runner_post_flutter_task(task_runner, make_task(1), 0);
+  pump_main_loop_until([&executed]() { return executed.size() == 3; });
+
+  EXPECT_TRUE(ran_in_nested_loop);
+  ASSERT_EQ(executed.size(), 3u);
+  EXPECT_EQ(executed[0], 1u);
+  EXPECT_EQ(executed[1], 2u);
+  EXPECT_EQ(executed[2], 3u);
+
+  // Nothing is left to run, and the source isn't left spinning.
+  fl_task_runner_post_flutter_task(task_runner, make_task(4), 0);
+  pump_main_loop_until([&executed]() { return executed.size() == 4; });
+  EXPECT_EQ(executed.size(), 4u);
+}
+
 // NOLINTEND(clang-analyzer-core.StackAddressEscape)
