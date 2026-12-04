@@ -1046,6 +1046,125 @@ void main() {
     expect(dir.childDirectory('package_dir').existsSync(), isTrue);
   });
 
+  testWithoutContext('EngineCachedArtifact downloads overridden archives from the override URL', () async {
+    final FileSystem fileSystem = MemoryFileSystem.test();
+    final Directory artifactDir = fileSystem.systemTempDirectory.createTempSync(
+      'flutter_cache_test_artifact.',
+    );
+    final cache = FakeSecondaryCache()
+      ..artifactDirectory = artifactDir
+      ..engineOverrides = const EngineOverrides(
+        engine: 'abc123',
+        url: 'https://example.com/download/fork/',
+        archives: <String>{'linux-x64-debug/linux-x64-flutter-gtk.zip'},
+      );
+    final artifact = FakeCachedArtifact(
+      cache: cache,
+      binaryDirs: <List<String>>[
+        <String>['linux-x64', 'linux-x64/artifacts.zip'],
+        <String>['linux-x64', 'linux-x64-debug/linux-x64-flutter-gtk.zip'],
+      ],
+      requiredArtifacts: DevelopmentArtifact.universal,
+    );
+
+    final urls = <String>[];
+    final artifactUpdater = FakeArtifactUpdater()
+      ..onDownloadZipArchive = (String message, Uri url, Directory location) {
+        location.createSync(recursive: true);
+        urls.add(url.toString());
+      };
+    await artifact.updateInner(artifactUpdater, fileSystem, FakeOperatingSystemUtils());
+
+    expect(urls, <String>[
+      'https://storage.googleapis.com/flutter_infra_release/flutter/abc123/linux-x64/artifacts.zip',
+      'https://example.com/download/fork/linux-x64-debug.linux-x64-flutter-gtk.zip',
+    ]);
+    expect(artifact.version, 'abc123 https://example.com/download/fork/');
+  });
+
+  testWithoutContext(
+    'EngineCachedArtifact without overridden archives keeps the engine version',
+    () {
+      final FileSystem fileSystem = MemoryFileSystem.test();
+      final cache = FakeSecondaryCache()
+        ..artifactDirectory = fileSystem.currentDirectory
+        ..engineOverrides = const EngineOverrides(
+          engine: 'abc123',
+          url: 'https://example.com/download/fork/',
+          archives: <String>{'linux-x64-debug/linux-x64-flutter-gtk.zip'},
+        );
+      final artifact = FakeCachedArtifact(
+        cache: cache,
+        binaryDirs: <List<String>>[
+          <String>['linux-x64', 'linux-x64/artifacts.zip'],
+        ],
+        requiredArtifacts: DevelopmentArtifact.universal,
+      );
+
+      expect(artifact.version, 'abc123');
+    },
+  );
+
+  testWithoutContext('Cache reads engine overrides built for its engine', () {
+    final FileSystem fileSystem = MemoryFileSystem.test();
+    final cache = Cache.test(processManager: FakeProcessManager.any(), fileSystem: fileSystem);
+    final Directory internal =
+        fileSystem.currentDirectory.childDirectory('bin').childDirectory('internal')
+          ..createSync(recursive: true);
+    fileSystem.directory('bin/cache').createSync();
+    cache.setStampFor('engine', 'abc123');
+    internal
+        .childFile('engine_overrides.json')
+        .writeAsStringSync(
+          '{"engine": "abc123", "url": "https://example.com/download/fork/", '
+          '"archives": ["windows-x64-debug/windows-x64-flutter.zip"]}',
+        );
+
+    final EngineOverrides? overrides = cache.engineOverrides;
+    expect(overrides?.url, 'https://example.com/download/fork/');
+    expect(overrides?.archives, <String>{'windows-x64-debug/windows-x64-flutter.zip'});
+    expect(
+      overrides?.urlFor('windows-x64-debug/windows-x64-flutter.zip').toString(),
+      'https://example.com/download/fork/windows-x64-debug.windows-x64-flutter.zip',
+    );
+  });
+
+  testWithoutContext('Cache ignores engine overrides built for another engine', () {
+    final FileSystem fileSystem = MemoryFileSystem.test();
+    final logger = BufferLogger.test();
+    final cache = Cache.test(
+      processManager: FakeProcessManager.any(),
+      fileSystem: fileSystem,
+      logger: logger,
+    );
+    final Directory internal =
+        fileSystem.currentDirectory.childDirectory('bin').childDirectory('internal')
+          ..createSync(recursive: true);
+    fileSystem.directory('bin/cache').createSync();
+    cache.setStampFor('engine', 'def456');
+    internal
+        .childFile('engine_overrides.json')
+        .writeAsStringSync('{"engine": "abc123", "url": "https://example.com/", "archives": []}');
+
+    expect(cache.engineOverrides, isNull);
+    expect(logger.warningText, contains('it was built for engine abc123'));
+  });
+
+  testWithoutContext('Cache refuses malformed engine overrides', () {
+    final FileSystem fileSystem = MemoryFileSystem.test();
+    final cache = Cache.test(processManager: FakeProcessManager.any(), fileSystem: fileSystem);
+    final Directory internal =
+        fileSystem.currentDirectory.childDirectory('bin').childDirectory('internal')
+          ..createSync(recursive: true);
+    fileSystem.directory('bin/cache').createSync();
+    cache.setStampFor('engine', 'abc123');
+    internal
+        .childFile('engine_overrides.json')
+        .writeAsStringSync('{"engine": "abc123", "url": "https://example.com", "archives": []}');
+
+    expect(() => cache.engineOverrides, throwsToolExit());
+  });
+
   testWithoutContext('Try to remove without a parent', () async {
     final FileSystem fileSystem = MemoryFileSystem.test();
     final Directory parent = fileSystem.directory('dir');
@@ -2016,6 +2135,9 @@ class FakeSecondaryCache extends Fake implements Cache {
 
   @override
   String get engineRevision => version ?? 'abc123';
+
+  @override
+  EngineOverrides? engineOverrides;
 
   @override
   Directory getDownloadDir() => artifactDirectory;

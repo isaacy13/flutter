@@ -695,6 +695,50 @@ class Cache {
     return versionFile.existsSync() ? versionFile.readAsStringSync().trim() : null;
   }
 
+  /// The engine archives this checkout builds itself, if any.
+  ///
+  /// A fork of Flutter that patches the engine lists the archives it rebuilt
+  /// in `bin/internal/engine_overrides.json`, for example:
+  ///
+  /// ```json
+  /// {
+  ///   "engine": "<the engine.version the archives were built from>",
+  ///   "url": "https://example.com/releases/download/some-tag/",
+  ///   "archives": ["linux-x64-debug/linux-x64-flutter-gtk.zip"]
+  /// }
+  /// ```
+  ///
+  /// The overrides apply only while [engineRevision] is `engine`, so moving to
+  /// another engine never mixes its archives with ones built from this one.
+  EngineOverrides? get engineOverrides {
+    if (!_engineOverridesRead) {
+      _engineOverridesRead = true;
+      final File file = _fileSystem.file(
+        _fileSystem.path.join(
+          _rootOverride?.path ?? flutterRoot!,
+          'bin',
+          'internal',
+          'engine_overrides.json',
+        ),
+      );
+      if (file.existsSync()) {
+        final overrides = EngineOverrides.parse(file);
+        if (overrides.engine == engineRevision) {
+          _engineOverrides = overrides;
+        } else {
+          _logger.printWarning(
+            'Ignoring ${file.path}: it was built for engine ${overrides.engine}, '
+            'but this checkout uses engine $engineRevision.',
+          );
+        }
+      }
+    }
+    return _engineOverrides;
+  }
+
+  EngineOverrides? _engineOverrides;
+  var _engineOverridesRead = false;
+
   // TODO(matanlurey): Remove the ability to do "generic" realms, and special case for engine.
   // https://github.com/flutter/flutter/issues/164315
   String? getRealmFor(String artifactName) {
@@ -1005,6 +1049,52 @@ abstract class CachedArtifact extends ArtifactSet {
   );
 }
 
+/// Engine archives that a fork of Flutter builds itself.
+///
+/// See [Cache.engineOverrides].
+@immutable
+class EngineOverrides {
+  const EngineOverrides({required this.engine, required this.url, required this.archives});
+
+  /// Reads the overrides in [file], exiting if it is malformed: building with
+  /// the archives it would have replaced is never what the fork wants.
+  factory EngineOverrides.parse(File file) {
+    try {
+      final Object? json = jsonDecode(file.readAsStringSync());
+      if (json
+          case {
+            'engine': final String engine,
+            'url': final String url,
+            'archives': final List<Object?> archives,
+          }
+          when archives.every((Object? archive) => archive is String) && url.endsWith('/')) {
+        return EngineOverrides(engine: engine, url: url, archives: archives.cast<String>().toSet());
+      }
+    } on FormatException {
+      // Reported below.
+    } on FileSystemException {
+      // Reported below.
+    }
+    throwToolExit(
+      '${file.path} must hold an "engine" version, a "url" ending in "/" and a '
+      'list of "archives".',
+    );
+  }
+
+  /// The engine version the archives were built from.
+  final String engine;
+
+  /// Where the archives are, ending in `/`.
+  final String url;
+
+  /// The paths of the archives, as the engine storage names them.
+  final Set<String> archives;
+
+  /// The URL of the archive at [urlPath]: [url] followed by [urlPath] with each
+  /// `/` replaced by `.`, since a release asset's name can't hold a `/`.
+  Uri urlFor(String urlPath) => Uri.parse(url + urlPath.replaceAll('/', '.'));
+}
+
 abstract class EngineCachedArtifact extends CachedArtifact {
   EngineCachedArtifact(this.stampName, Cache cache, DevelopmentArtifact developmentArtifact)
     : super('engine', cache, developmentArtifact);
@@ -1012,11 +1102,33 @@ abstract class EngineCachedArtifact extends CachedArtifact {
   @override
   final String stampName;
 
+  /// Includes the override URL when any of this artifact's archives are
+  /// overridden, so the cache downloads them again whenever that changes.
   @override
-  String? get version => cache.engineRevision;
+  String? get version {
+    final EngineOverrides? overrides = cache.engineOverrides;
+    if (overrides == null ||
+        !getBinaryDirs().any((List<String> dir) => overrides.archives.contains(dir[1]))) {
+      return cache.engineRevision;
+    }
+    return '${cache.engineRevision} ${overrides.url}';
+  }
 
   @override
   int get downloadCount => getPackageDirs().length + getBinaryDirs().length;
+
+  /// The URL to download the archive at [urlPath] from.
+  Uri _binaryUrl(String engineVersion, String urlPath) {
+    final EngineOverrides? overrides = cache.engineOverrides;
+    if (overrides != null &&
+        overrides.engine == engineVersion &&
+        overrides.archives.contains(urlPath)) {
+      return overrides.urlFor(urlPath);
+    }
+    return Uri.parse(
+      '${cache.storageBaseUrl}/flutter_infra_release/flutter/$engineVersion/$urlPath',
+    );
+  }
 
   /// Return a list of (directory path, download URL path) tuples.
   List<List<String>> getBinaryDirs();
@@ -1059,7 +1171,8 @@ abstract class EngineCachedArtifact extends CachedArtifact {
     FileSystem fileSystem,
     OperatingSystemUtils operatingSystemUtils,
   ) async {
-    final url = '${cache.storageBaseUrl}/flutter_infra_release/flutter/$version/';
+    final String engineVersion = cache.engineRevision;
+    final url = '${cache.storageBaseUrl}/flutter_infra_release/flutter/$engineVersion/';
 
     final Directory pkgDir = cache.getCacheDir('pkg');
     for (final String pkgName in getPackageDirs()) {
@@ -1072,7 +1185,11 @@ abstract class EngineCachedArtifact extends CachedArtifact {
       final Directory dir = fileSystem.directory(fileSystem.path.join(location.path, cacheDir));
 
       final String friendlyName = urlPath.replaceAll('/artifacts.zip', '').replaceAll('.zip', '');
-      await artifactUpdater.downloadZipArchive(friendlyName, Uri.parse(url + urlPath), dir);
+      await artifactUpdater.downloadZipArchive(
+        friendlyName,
+        _binaryUrl(engineVersion, urlPath),
+        dir,
+      );
 
       _makeFilesExecutable(dir, operatingSystemUtils);
     }
@@ -1089,7 +1206,7 @@ abstract class EngineCachedArtifact extends CachedArtifact {
   }
 
   Future<bool> checkForArtifacts(String? engineVersion) async {
-    engineVersion ??= version;
+    engineVersion ??= cache.engineRevision;
     final url = '${cache.storageBaseUrl}/flutter_infra_release/flutter/$engineVersion/';
 
     var exists = false;
@@ -1108,7 +1225,7 @@ abstract class EngineCachedArtifact extends CachedArtifact {
       final String urlPath = toolsDir[1];
       exists = await cache.doesRemoteExist(
         'Checking $cacheDir tools are available...',
-        Uri.parse(url + urlPath),
+        _binaryUrl(engineVersion, urlPath),
       );
       if (!exists) {
         return false;
