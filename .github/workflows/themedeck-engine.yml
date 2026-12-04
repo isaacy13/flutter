@@ -2,6 +2,10 @@
 # release, which bin/internal/engine_overrides.json then points the flutter
 # tool at in place of the engine storage. Everything else the tool downloads
 # still comes from the upstream engine named in bin/internal/engine.version.
+#
+# A push builds unless engine_overrides.json already names archives built from
+# the same sources ("sources" in that file). The release job prints the file to
+# commit; that commit changes none of the sources, so it builds nothing.
 name: Themedeck engine
 
 on:
@@ -9,11 +13,6 @@ on:
   push:
     branches:
       - 'themedeck/**'
-    paths:
-      - 'DEPS'
-      - 'bin/internal/engine.version'
-      - 'engine/src/flutter/shell/**'
-      - '.github/workflows/themedeck-engine.yml'
 
 permissions:
   contents: read
@@ -22,10 +21,42 @@ concurrency:
   group: themedeck-engine-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
+  sources:
+    name: sources
+    if: github.repository != 'flutter/flutter'
+    runs-on: ubuntu-24.04
+    outputs:
+      id: ${{ steps.sources.outputs.id }}
+      build: ${{ steps.sources.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # What the archives are built from: the engine, its dependencies and
+      # this recipe. scripts/common.sh of ThemeDeck computes the same.
+      - id: sources
+        run: |
+          id=$(git rev-parse HEAD:engine HEAD:DEPS HEAD:.github/workflows/themedeck-engine.yml | paste -sd-)
+          built=$(jq -r '.sources // empty' bin/internal/engine_overrides.json 2>/dev/null || true)
+          build=true
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$built" = "$id" ]; then
+            build=false
+            echo "engine_overrides.json already names archives built from these sources." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.platform }} ${{ matrix.mode }}
-    if: github.repository != 'flutter/flutter'
+    needs: sources
+    if: needs.sources.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -40,9 +71,6 @@ jobs:
     timeout-minutes: 360
     env:
       DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
-    defaults:
-      run:
-        shell: bash
     steps:
       - name: Free disk space
         if: runner.os == 'Linux'
@@ -50,14 +78,22 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
 
+      # What the embedder's unit tests need to run, before the long build.
+      - name: Install test dependencies
+        if: runner.os == 'Linux' && matrix.mode == 'debug'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgtk-3-0 libepoxy0
+
       - name: Configure git
         run: |
           git config --global core.longpaths true
           git config --global core.autocrlf false
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Install Debugging Tools for Windows
         if: runner.os == 'Windows'
@@ -135,42 +171,70 @@ jobs:
           Copy-Item "$out/zip_archives/windows-x64-${{ matrix.mode }}/windows-x64-flutter.zip" `
             "$env:GITHUB_WORKSPACE/archives/windows-x64-${{ matrix.mode }}.windows-x64-flutter.zip"
 
-      - uses: actions/upload-artifact@v7
+      # The tests of what this fork patches: nothing is published if they fail.
+      - name: Test
+        if: runner.os == 'Linux' && matrix.mode == 'debug'
+        working-directory: engine/src
+        run: |
+          out=out/ci/host_${{ matrix.mode }}
+          ../../third_party/ninja/ninja -C $out flutter/shell/platform/linux:flutter_linux_unittests
+          cd $out
+          xvfb-run -a ./flutter_linux_unittests --gtest_filter='FlTaskRunnerTest.*'
+
+      - name: Test
+        if: runner.os == 'Windows' && matrix.mode == 'debug'
+        working-directory: engine/src
+        shell: pwsh
+        run: |
+          $out = 'out/ci/host_${{ matrix.mode }}'
+          ../../third_party/ninja/ninja.exe -C $out flutter/shell/platform/windows:flutter_windows_unittests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Location $out
+          ./flutter_windows_unittests.exe --gtest_filter='EGLManagerTest.*:WindowsTest.ShutdownTerminatesDisplay*'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.platform }}-${{ matrix.mode }}
           path: archives/*.zip
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [sources, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
+          persist-credentials: false
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: archives
           merge-multiple: true
 
+      # A release is never replaced: an engine_overrides.json somewhere names
+      # its archives by their checksums. A new run publishes a new one.
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCES: ${{ needs.sources.outputs.id }}
         run: |
           engine=$(cat bin/internal/engine.version)
-          tag="engine-${engine:0:10}-${GITHUB_SHA:0:10}"
+          tag="engine-${engine:0:10}-${GITHUB_SHA:0:10}-$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
           (cd archives && sha256sum *.zip > SHA256SUMS)
-          archives=$(cd archives && ls *.zip | sed 's/\./\//' | jq -R . | jq -s .)
+          # {"linux-x64-debug/linux-x64-flutter-gtk.zip": "<sha256>", ...}
+          archives=$(sed -E 's/^([0-9a-f]+) +([^.]+)\.(.*)$/\2\/\3\t\1/' archives/SHA256SUMS |
+            jq -Rn '[inputs | split("\t") | {(.[0]): .[1]}] | add')
           gh release create "$tag" archives/* --target "$GITHUB_SHA" --prerelease \
             --title "Engine $tag" \
             --notes "Desktop embedders for engine $engine, built from $GITHUB_SHA."
-          jq -n --arg engine "$engine" \
+          jq -n --arg engine "$engine" --arg sources "$SOURCES" \
             --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/" \
             --argjson archives "$archives" \
-            '{engine: $engine, url: $url, archives: $archives}' > engine_overrides.json
+            '{engine: $engine, sources: $sources, url: $url, archives: $archives}' > engine_overrides.json
           cat engine_overrides.json
           echo "Commit this as bin/internal/engine_overrides.json:" >> "$GITHUB_STEP_SUMMARY"
           { echo '```json'; cat engine_overrides.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
