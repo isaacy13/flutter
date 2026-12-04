@@ -6,6 +6,10 @@
 
 #include <d3d10.h>
 
+#include <memory>
+#include <set>
+#include <vector>
+
 #include "gtest/gtest.h"
 
 namespace flutter {
@@ -90,6 +94,28 @@ TEST(EGLManagerTest, ManagersHaveDisplaysOfTheirOwn) {
   // Destroying a manager leaves the others' displays alone.
   first.reset();
   EXPECT_TRUE(CanCreateGLESContext(*second, 2));
+}
+
+// A feature level cap is part of what tells displays apart, and must not make
+// one manager's key look like another's.
+TEST(EGLManagerTest, CappedManagersHaveDisplaysOfTheirOwn) {
+  std::vector<std::unique_ptr<egl::Manager>> managers;
+  // Enough managers to use up the keys earlier tests returned, so that
+  // consecutive keys are taken with and without a cap.
+  for (int i = 0; i < 4; i++) {
+    managers.push_back(egl::Manager::Create(egl::GpuPreference::NoPreference,
+                                            /*allow_inverted_surface=*/false,
+                                            egl::D3DFeatureLevel{10, 0}));
+    managers.push_back(egl::Manager::Create(egl::GpuPreference::NoPreference,
+                                            /*allow_inverted_surface=*/false));
+  }
+
+  std::set<EGLDisplay> displays;
+  for (const auto& manager : managers) {
+    ASSERT_NE(manager, nullptr);
+    displays.insert(manager->egl_display());
+  }
+  EXPECT_EQ(displays.size(), managers.size());
 }
 
 TEST(EGLManagerTest, DestroyingAManagerTerminatesItsDisplay) {

@@ -95,8 +95,10 @@ void AppendDisplayKey(EGLint display_key,
           ? static_cast<EGLint>(max_feature_level->major * 10 +
                                 max_feature_level->minor)
           : 0;
+  // Feature levels go up to 12_2, so 122: a factor of 100 would give key 1
+  // capped at 10_0 the value of key 2 without a cap.
   attributes.push_back(EGL_PLATFORM_ANGLE_DISPLAY_KEY_ANGLE);
-  attributes.push_back(display_key * 100 + feature_level);
+  attributes.push_back(display_key * 1000 + feature_level);
 }
 
 }  // namespace
@@ -458,9 +460,11 @@ void Manager::CleanUp() {
     ::eglTerminate(display_);
 
     // ANGLE doesn't terminate a display while one of its contexts is current
-    // on some thread; it then still answers queries.
-    terminated = ::eglQueryString(display_, EGL_VERSION) == nullptr;
-    ::eglGetError();  // Clear the error.
+    // on some thread; it then still answers queries, or refuses them for
+    // another reason (EGL_CONTEXT_LOST once its device is lost).
+    const bool answered = ::eglQueryString(display_, EGL_VERSION) != nullptr;
+    const EGLint error = ::eglGetError();  // Also clears the error.
+    terminated = !answered && error == EGL_NOT_INITIALIZED;
     if (!terminated) {
       FML_LOG(ERROR) << "An ANGLE display is still in use after its engine "
                         "shut down. Its Direct3D device is leaked.";
