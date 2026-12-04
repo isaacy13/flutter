@@ -125,4 +125,14 @@ sk_sp<GrDirectContext> EmbedderSurfaceGLSkia::CreateResourceContext() const {
   return nullptr;
 }
 
+// |EmbedderSurface|
+void EmbedderSurfaceGLSkia::ReleaseResourceContext() const {
+  // CreateResourceContext left the resource context current on the IO thread.
+  // A context that stays current on a thread that has exited can never be
+  // released, and keeps its display (on Windows, a D3D11 device) alive.
+  if (gl_dispatch_table_.gl_make_resource_current_callback) {
+    gl_dispatch_table_.gl_clear_current_callback();
+  }
+}
+
 }  // namespace flutter
