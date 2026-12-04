@@ -83,7 +83,8 @@ jobs:
         if: runner.os == 'Linux' && matrix.mode == 'debug'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb libgtk-3-0 libepoxy0
+          # libepoxy opens libEGL when the Wayland renderer's tests run
+          sudo apt-get install -y xvfb libgtk-3-0 libepoxy0 libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri
 
       - name: Configure git
         run: |
