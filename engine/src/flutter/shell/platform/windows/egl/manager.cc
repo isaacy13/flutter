@@ -4,6 +4,7 @@
 
 #include "flutter/shell/platform/windows/egl/manager.h"
 
+#include <atomic>
 #include <string_view>
 #include <vector>
 
@@ -44,14 +45,28 @@ void AppendMaxFeatureLevel(std::optional<D3DFeatureLevel> max_feature_level,
   attributes.push_back(static_cast<EGLint>(max_feature_level->major));
   attributes.push_back(EGL_PLATFORM_ANGLE_MAX_VERSION_MINOR_ANGLE);
   attributes.push_back(static_cast<EGLint>(max_feature_level->minor));
+}
 
-  // ANGLE caches displays per process, keyed on a fixed set of attributes
-  // that does not include the feature level cap. Add a key based on the
-  // feature level to prevent incorrect cache hits for displays that have
-  // different feature levels.
+// The next key that gives a manager an ANGLE display of its own.
+std::atomic<EGLint> next_display_key{1};
+
+// Appends the key of the display a manager owns. ANGLE caches displays per
+// process, keyed on a fixed set of attributes plus this key. Engines that
+// shared one display shared its D3D11 device and its state, which ANGLE no
+// longer guards across contexts: an engine making its context current while
+// another engine drew crashed in StateManager11 (flutter/flutter#197347). The
+// key also keeps displays with different feature level caps apart, which the
+// cache doesn't otherwise tell apart.
+void AppendDisplayKey(EGLint display_key,
+                      std::optional<D3DFeatureLevel> max_feature_level,
+                      std::vector<EGLint>& attributes) {
+  const EGLint feature_level =
+      max_feature_level.has_value()
+          ? static_cast<EGLint>(max_feature_level->major * 10 +
+                                max_feature_level->minor)
+          : 0;
   attributes.push_back(EGL_PLATFORM_ANGLE_DISPLAY_KEY_ANGLE);
-  attributes.push_back(static_cast<EGLint>(max_feature_level->major * 10 +
-                                           max_feature_level->minor));
+  attributes.push_back(display_key * 100 + feature_level);
 }
 
 }  // namespace
@@ -131,6 +146,8 @@ bool Manager::InitializeDisplay(
   // copy or multisample resolve.
   const bool request_present_path_fast = !allow_inverted_surface;
 
+  const EGLint display_key = next_display_key++;
+
   // Builds the preferred display attributes, which request ANGLE's D3D11
   // renderer. eglInitialize will only succeed with these attributes if the
   // hardware supports D3D11 Feature Level 10_0+.
@@ -162,6 +179,7 @@ bool Manager::InitializeDisplay(
     }
 
     AppendMaxFeatureLevel(max_feature_level, attributes);
+    AppendDisplayKey(display_key, max_feature_level, attributes);
 
     attributes.push_back(EGL_NONE);
     return attributes;
@@ -178,7 +196,7 @@ bool Manager::InitializeDisplay(
 
   // These are used to request ANGLE's D3D11 renderer, with D3D11 Feature
   // Level 9_3.
-  const EGLint d3d11_fl_9_3_display_attributes[] = {
+  std::vector<EGLint> d3d11_fl_9_3_display_attributes = {
       EGL_PLATFORM_ANGLE_TYPE_ANGLE,
       EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
       EGL_PLATFORM_ANGLE_MAX_VERSION_MAJOR_ANGLE,
@@ -187,8 +205,10 @@ bool Manager::InitializeDisplay(
       3,
       EGL_PLATFORM_ANGLE_ENABLE_AUTOMATIC_TRIM_ANGLE,
       EGL_TRUE,
-      EGL_NONE,
   };
+  AppendDisplayKey(display_key, D3DFeatureLevel{9, 3},
+                   d3d11_fl_9_3_display_attributes);
+  d3d11_fl_9_3_display_attributes.push_back(EGL_NONE);
 
   // These attributes request D3D11 WARP (software rendering fallback) in case
   // hardware-backed D3D11 is unavailable.
@@ -199,6 +219,8 @@ bool Manager::InitializeDisplay(
       EGL_TRUE,
   };
   AppendMaxFeatureLevel(max_feature_level, d3d11_warp_display_attributes);
+  AppendDisplayKey(display_key, max_feature_level,
+                   d3d11_warp_display_attributes);
   d3d11_warp_display_attributes.push_back(EGL_NONE);
 
   std::vector<const EGLint*> display_attributes_configs;
@@ -209,7 +231,7 @@ bool Manager::InitializeDisplay(
         d3d11_display_attributes_with_luid.data());
   }
   display_attributes_configs.push_back(d3d11_display_attributes.data());
-  display_attributes_configs.push_back(d3d11_fl_9_3_display_attributes);
+  display_attributes_configs.push_back(d3d11_fl_9_3_display_attributes.data());
   display_attributes_configs.push_back(d3d11_warp_display_attributes.data());
 
   PFNEGLGETPLATFORMDISPLAYEXTPROC egl_get_platform_display_EXT =
@@ -365,11 +387,8 @@ void Manager::CleanUp() {
   resource_context_.reset();
 
   if (display_ != EGL_NO_DISPLAY) {
-    // Display is reused between instances so only terminate display
-    // if destroying last instance
-    if (instance_count_ == 1) {
-      ::eglTerminate(display_);
-    }
+    // The display is this manager's own (see AppendDisplayKey).
+    ::eglTerminate(display_);
     display_ = EGL_NO_DISPLAY;
   }
 }
