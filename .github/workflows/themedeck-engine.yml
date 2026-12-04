@@ -179,7 +179,7 @@ jobs:
           out=out/ci/host_${{ matrix.mode }}
           ../../third_party/ninja/ninja -C $out flutter/shell/platform/linux:flutter_linux_unittests
           cd $out
-          xvfb-run -a ./flutter_linux_unittests --gtest_filter='FlTaskRunnerTest.*'
+          xvfb-run -a ./flutter_linux_unittests --gtest_filter='FlTaskRunnerTest.*:FlViewRendererSubsurface*:FlSubsurface*'
 
       - name: Test
         if: runner.os == 'Windows' && matrix.mode == 'debug'
