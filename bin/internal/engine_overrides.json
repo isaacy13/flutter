@@ -1,13 +1,13 @@
 {
   "engine": "4d35714800b9266b6693a58e1225ecd7e9e45ed7",
-  "sources": "71836cc280c32cf6b3fe2224a21b1c295f55b7c9-c6ad3aa77414b90339187c9e8dbba77da116116f-688ce3f178e671d1c0dfadfe19e9b5406ca351d1",
-  "url": "https://github.com/isaacy13/flutter/releases/download/engine-4d35714800-5edd01388f-4.1/",
+  "sources": "0ed2aeb746caec53b6a80552d5b13f67d40d62c9-c6ad3aa77414b90339187c9e8dbba77da116116f-688ce3f178e671d1c0dfadfe19e9b5406ca351d1",
+  "url": "https://github.com/isaacy13/flutter/releases/download/engine-4d35714800-e232f77204-6.1/",
   "archives": {
-    "linux-x64-debug/linux-x64-flutter-gtk.zip": "631f1a0cd20587208c6bbc7b665923b6a38ea8910e4a6d1f2c3b58dc7113961e",
-    "linux-x64-profile/linux-x64-flutter-gtk.zip": "f3d6b110ff75ae58569a478e1298dc7d50aa375fc13398a3babcf4c9fd5ac62b",
-    "linux-x64-release/linux-x64-flutter-gtk.zip": "534b6ab61046cc5588589e3c1d91812b87db6ef3399a0176fe4cad9749a33b4f",
-    "windows-x64-debug/windows-x64-flutter.zip": "532e502582ab12ade521e3b37ac88b9f8ff81c24b2cf3b4f0c806f908b3e230b",
-    "windows-x64-profile/windows-x64-flutter.zip": "902d754ef28b21f9e03b6f123add948fadb65ab4785ebdd601872af42d58f601",
-    "windows-x64-release/windows-x64-flutter.zip": "58275327fd2ad8c402db25467a22d0ff114a16028c514046a893260c0514013e"
+    "linux-x64-debug/linux-x64-flutter-gtk.zip": "11c88ce8d431fa59c09fccd18819fe7e3777da4ea9ac8e1a38570364e9427a2b",
+    "linux-x64-profile/linux-x64-flutter-gtk.zip": "808a30498a5c77eda950e14f892c489f642b2bbd468429d6c76923fe1baff383",
+    "linux-x64-release/linux-x64-flutter-gtk.zip": "d076efc9d215c9ca9f339d3f92e415f27500278cba1e709a9d03df95d1ef33bb",
+    "windows-x64-debug/windows-x64-flutter.zip": "75f7f03f185f17059a8bac062d521b5f164addbb3887304212a28aee33835f4c",
+    "windows-x64-profile/windows-x64-flutter.zip": "326954693b8ce27bbb4ceb32f2ad56fc70363405acbe6e0ed743273834a89207",
+    "windows-x64-release/windows-x64-flutter.zip": "d907eecfb2456f39f5d17da8c0c2db1cb6f5bb43c59c3ca2d0d43822320c051f"
   }
 }
