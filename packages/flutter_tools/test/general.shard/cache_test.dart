@@ -1056,7 +1056,10 @@ void main() {
       ..engineOverrides = const EngineOverrides(
         engine: 'abc123',
         url: 'https://example.com/download/fork/',
-        archives: <String>{'linux-x64-debug/linux-x64-flutter-gtk.zip'},
+        archives: <String, String>{
+          'linux-x64-debug/linux-x64-flutter-gtk.zip':
+              'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        },
       );
     final artifact = FakeCachedArtifact(
       cache: cache,
@@ -1072,14 +1075,21 @@ void main() {
       ..onDownloadZipArchive = (String message, Uri url, Directory location) {
         location.createSync(recursive: true);
         urls.add(url.toString());
+      }
+      ..onDownloadVerifiedZipArchive = (Uri url, Directory location, String expectedSha256) {
+        location.createSync(recursive: true);
+        urls.add('$url $expectedSha256');
       };
     await artifact.updateInner(artifactUpdater, fileSystem, FakeOperatingSystemUtils());
 
     expect(urls, <String>[
       'https://storage.googleapis.com/flutter_infra_release/flutter/abc123/linux-x64/artifacts.zip',
-      'https://example.com/download/fork/linux-x64-debug.linux-x64-flutter-gtk.zip',
+      'https://example.com/download/fork/linux-x64-debug.linux-x64-flutter-gtk.zip aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     ]);
-    expect(artifact.version, 'abc123 https://example.com/download/fork/');
+    expect(
+      artifact.version,
+      'abc123 https://example.com/download/fork/ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    );
   });
 
   testWithoutContext(
@@ -1091,7 +1101,10 @@ void main() {
         ..engineOverrides = const EngineOverrides(
           engine: 'abc123',
           url: 'https://example.com/download/fork/',
-          archives: <String>{'linux-x64-debug/linux-x64-flutter-gtk.zip'},
+          archives: <String, String>{
+            'linux-x64-debug/linux-x64-flutter-gtk.zip':
+                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          },
         );
       final artifact = FakeCachedArtifact(
         cache: cache,
@@ -1117,26 +1130,24 @@ void main() {
         .childFile('engine_overrides.json')
         .writeAsStringSync(
           '{"engine": "abc123", "url": "https://example.com/download/fork/", '
-          '"archives": ["windows-x64-debug/windows-x64-flutter.zip"]}',
+          '"archives": {"windows-x64-debug/windows-x64-flutter.zip": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}',
         );
 
     final EngineOverrides? overrides = cache.engineOverrides;
     expect(overrides?.url, 'https://example.com/download/fork/');
-    expect(overrides?.archives, <String>{'windows-x64-debug/windows-x64-flutter.zip'});
+    expect(overrides?.archives, <String, String>{
+      'windows-x64-debug/windows-x64-flutter.zip':
+          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    });
     expect(
       overrides?.urlFor('windows-x64-debug/windows-x64-flutter.zip').toString(),
       'https://example.com/download/fork/windows-x64-debug.windows-x64-flutter.zip',
     );
   });
 
-  testWithoutContext('Cache ignores engine overrides built for another engine', () {
+  testWithoutContext('Cache refuses engine overrides built for another engine', () {
     final FileSystem fileSystem = MemoryFileSystem.test();
-    final logger = BufferLogger.test();
-    final cache = Cache.test(
-      processManager: FakeProcessManager.any(),
-      fileSystem: fileSystem,
-      logger: logger,
-    );
+    final cache = Cache.test(processManager: FakeProcessManager.any(), fileSystem: fileSystem);
     final Directory internal =
         fileSystem.currentDirectory.childDirectory('bin').childDirectory('internal')
           ..createSync(recursive: true);
@@ -1144,26 +1155,48 @@ void main() {
     cache.setStampFor('engine', 'def456');
     internal
         .childFile('engine_overrides.json')
-        .writeAsStringSync('{"engine": "abc123", "url": "https://example.com/", "archives": []}');
+        .writeAsStringSync('{"engine": "abc123", "url": "https://example.com/", "archives": {}}');
 
-    expect(cache.engineOverrides, isNull);
-    expect(logger.warningText, contains('it was built for engine abc123'));
+    expect(
+      () => cache.engineOverrides,
+      throwsToolExit(
+        message: 'lists archives built for engine abc123, but this checkout uses engine def456',
+      ),
+    );
   });
 
-  testWithoutContext('Cache refuses malformed engine overrides', () {
-    final FileSystem fileSystem = MemoryFileSystem.test();
-    final cache = Cache.test(processManager: FakeProcessManager.any(), fileSystem: fileSystem);
-    final Directory internal =
-        fileSystem.currentDirectory.childDirectory('bin').childDirectory('internal')
-          ..createSync(recursive: true);
-    fileSystem.directory('bin/cache').createSync();
-    cache.setStampFor('engine', 'abc123');
-    internal
-        .childFile('engine_overrides.json')
-        .writeAsStringSync('{"engine": "abc123", "url": "https://example.com", "archives": []}');
+  for (final (String what, String json) in <(String, String)>[
+    (
+      'a url that does not end in /',
+      '{"engine": "abc123", "url": "https://example.com", "archives": {}}',
+    ),
+    (
+      'a url that is not https',
+      '{"engine": "abc123", "url": "http://example.com/", "archives": {}}',
+    ),
+    (
+      'an archive without a SHA-256',
+      '{"engine": "abc123", "url": "https://example.com/", "archives": {"a.zip": "abc"}}',
+    ),
+    (
+      'a list of archives',
+      '{"engine": "abc123", "url": "https://example.com/", "archives": ["a.zip"]}',
+    ),
+    ('something that is not JSON', 'engine: abc123'),
+  ]) {
+    testWithoutContext('Cache refuses engine overrides with $what', () {
+      final FileSystem fileSystem = MemoryFileSystem.test();
+      final cache = Cache.test(processManager: FakeProcessManager.any(), fileSystem: fileSystem);
+      final Directory internal =
+          fileSystem.currentDirectory.childDirectory('bin').childDirectory('internal')
+            ..createSync(recursive: true);
+      fileSystem.directory('bin/cache').createSync();
+      cache.setStampFor('engine', 'abc123');
+      internal.childFile('engine_overrides.json').writeAsStringSync(json);
 
-    expect(() => cache.engineOverrides, throwsToolExit());
-  });
+      expect(() => cache.engineOverrides, throwsToolExit(message: 'engine_overrides.json'));
+    });
+  }
 
   testWithoutContext('Try to remove without a parent', () async {
     final FileSystem fileSystem = MemoryFileSystem.test();
@@ -2239,6 +2272,18 @@ class FakeArtifactUpdater extends Fake implements ArtifactUpdater {
   @override
   Future<void> downloadZipArchive(String artifactName, Uri url, Directory location) async {
     onDownloadZipArchive?.call(artifactName, url, location);
+  }
+
+  void Function(Uri, Directory, String)? onDownloadVerifiedZipArchive;
+
+  @override
+  Future<void> downloadVerifiedZipArchive(
+    String artifactName,
+    Uri url,
+    Directory location, {
+    required String expectedSha256,
+  }) async {
+    onDownloadVerifiedZipArchive?.call(url, location, expectedSha256);
   }
 
   @override

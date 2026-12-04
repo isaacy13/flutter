@@ -186,6 +186,66 @@ void main() {
     expect(fileSystem.file('out/test'), exists);
   });
 
+  testWithoutContext(
+    'ArtifactUpdater unpacks an archive whose SHA-256 is the expected one',
+    () async {
+      final fileSystem = MemoryFileSystem.test();
+      final artifactUpdater = ArtifactUpdater(
+        fileSystem: fileSystem,
+        logger: BufferLogger.test(),
+        operatingSystemUtils: FakeOperatingSystemUtils(),
+        platform: testPlatform,
+        httpClient: FakeHttpClient.list(<FakeRequest>[
+          FakeRequest(Uri.parse('http://test.zip'), response: const FakeResponse(body: <int>[0])),
+        ]),
+        tempStorage: fileSystem.currentDirectory.childDirectory('temp')..createSync(),
+        allowedBaseUrls: <String>['http://test.zip'],
+      );
+
+      await artifactUpdater.downloadVerifiedZipArchive(
+        'test message',
+        Uri.parse('http://test.zip'),
+        fileSystem.currentDirectory.childDirectory('out'),
+        expectedSha256: '6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d',
+      );
+      expect(fileSystem.file('out/test'), exists);
+    },
+  );
+
+  testWithoutContext(
+    'ArtifactUpdater refuses an archive whose SHA-256 is not the expected one',
+    () async {
+      final fileSystem = MemoryFileSystem.test();
+      final operatingSystemUtils = FakeOperatingSystemUtils();
+      final artifactUpdater = ArtifactUpdater(
+        fileSystem: fileSystem,
+        logger: BufferLogger.test(),
+        operatingSystemUtils: operatingSystemUtils,
+        platform: testPlatform,
+        httpClient: FakeHttpClient.list(<FakeRequest>[
+          FakeRequest(Uri.parse('http://test.zip'), response: const FakeResponse(body: <int>[1])),
+          FakeRequest(Uri.parse('http://test.zip'), response: const FakeResponse(body: <int>[1])),
+        ]),
+        tempStorage: fileSystem.currentDirectory.childDirectory('temp')..createSync(),
+        allowedBaseUrls: <String>['http://test.zip'],
+      );
+
+      await expectLater(
+        () async => artifactUpdater.downloadVerifiedZipArchive(
+          'test message',
+          Uri.parse('http://test.zip'),
+          fileSystem.currentDirectory.childDirectory('out'),
+          expectedSha256: '6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d',
+        ),
+        throwsToolExit(
+          message: '6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d was expected',
+        ),
+      );
+      expect(fileSystem.file('out/test'), isNot(exists));
+      expect(fileSystem.currentDirectory.childDirectory('temp').listSync(), isEmpty);
+    },
+  );
+
   testWithoutContext('ArtifactUpdater will validate the md5 hash if the '
       'x-goog-hash header is present and throw if it does not match', () async {
     final operatingSystemUtils = FakeOperatingSystemUtils();

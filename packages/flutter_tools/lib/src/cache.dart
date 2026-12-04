@@ -244,7 +244,12 @@ class Cache {
       tempStorage: getDownloadDir(),
       platform: _platform,
       httpClient: HttpClient(),
-      allowedBaseUrls: <String>[storageBaseUrl, realmlessStorageBaseUrl, cipdBaseUrl],
+      allowedBaseUrls: <String>[
+        storageBaseUrl,
+        realmlessStorageBaseUrl,
+        cipdBaseUrl,
+        if (engineOverrides case final EngineOverrides overrides) overrides.url,
+      ],
       stdio: _stdio,
     );
   }
@@ -704,12 +709,14 @@ class Cache {
   /// {
   ///   "engine": "<the engine.version the archives were built from>",
   ///   "url": "https://example.com/releases/download/some-tag/",
-  ///   "archives": ["linux-x64-debug/linux-x64-flutter-gtk.zip"]
+  ///   "archives": {"linux-x64-debug/linux-x64-flutter-gtk.zip": "<its SHA-256>"}
   /// }
   /// ```
   ///
-  /// The overrides apply only while [engineRevision] is `engine`, so moving to
-  /// another engine never mixes its archives with ones built from this one.
+  /// The tool exits if `engine` isn't [engineRevision]: archives built from
+  /// another engine must not be mixed with this one's, and falling back to the
+  /// archives the fork meant to replace would silently drop its patches. A
+  /// download that doesn't match its SHA-256 is refused.
   EngineOverrides? get engineOverrides {
     if (!_engineOverridesRead) {
       _engineOverridesRead = true;
@@ -723,14 +730,15 @@ class Cache {
       );
       if (file.existsSync()) {
         final overrides = EngineOverrides.parse(file);
-        if (overrides.engine == engineRevision) {
-          _engineOverrides = overrides;
-        } else {
-          _logger.printWarning(
-            'Ignoring ${file.path}: it was built for engine ${overrides.engine}, '
-            'but this checkout uses engine $engineRevision.',
+        final String? engine = getStampFor('engine');
+        if (overrides.engine != engine) {
+          throwToolExit(
+            '${file.path} lists archives built for engine ${overrides.engine}, '
+            'but this checkout uses engine $engine. Build the archives for this '
+            'engine and update the file, or delete it to use the unpatched engine.',
           );
         }
+        _engineOverrides = overrides;
       }
     }
     return _engineOverrides;
@@ -1065,10 +1073,14 @@ class EngineOverrides {
           case {
             'engine': final String engine,
             'url': final String url,
-            'archives': final List<Object?> archives,
+            'archives': final Map<String, Object?> archives,
           }
-          when archives.every((Object? archive) => archive is String) && url.endsWith('/')) {
-        return EngineOverrides(engine: engine, url: url, archives: archives.cast<String>().toSet());
+          when url.startsWith('https://') &&
+              url.endsWith('/') &&
+              archives.values.every(
+                (Object? digest) => digest is String && _sha256Pattern.hasMatch(digest),
+              )) {
+        return EngineOverrides(engine: engine, url: url, archives: archives.cast<String, String>());
       }
     } on FormatException {
       // Reported below.
@@ -1076,10 +1088,12 @@ class EngineOverrides {
       // Reported below.
     }
     throwToolExit(
-      '${file.path} must hold an "engine" version, a "url" ending in "/" and a '
-      'list of "archives".',
+      '${file.path} must hold an "engine" version, an https "url" ending in "/" '
+      'and "archives", a map from each archive to its SHA-256 in lowercase hex.',
     );
   }
+
+  static final _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
 
   /// The engine version the archives were built from.
   final String engine;
@@ -1087,8 +1101,8 @@ class EngineOverrides {
   /// Where the archives are, ending in `/`.
   final String url;
 
-  /// The paths of the archives, as the engine storage names them.
-  final Set<String> archives;
+  /// The SHA-256 of each archive, by its path as the engine storage names it.
+  final Map<String, String> archives;
 
   /// The URL of the archive at [urlPath]: [url] followed by [urlPath] with each
   /// `/` replaced by `.`, since a release asset's name can't hold a `/`.
@@ -1102,32 +1116,35 @@ abstract class EngineCachedArtifact extends CachedArtifact {
   @override
   final String stampName;
 
-  /// Includes the override URL when any of this artifact's archives are
-  /// overridden, so the cache downloads them again whenever that changes.
+  /// Includes the overrides of this artifact's archives, so the cache
+  /// downloads them again whenever those change.
   @override
   String? get version {
     final EngineOverrides? overrides = cache.engineOverrides;
-    if (overrides == null ||
-        !getBinaryDirs().any((List<String> dir) => overrides.archives.contains(dir[1]))) {
+    if (overrides == null) {
       return cache.engineRevision;
     }
-    return '${cache.engineRevision} ${overrides.url}';
+    final digests = <String>[
+      for (final List<String> dir in getBinaryDirs()) ?overrides.archives[dir[1]],
+    ];
+    if (digests.isEmpty) {
+      return cache.engineRevision;
+    }
+    return <String>[cache.engineRevision, overrides.url, ...digests].join(' ');
   }
 
   @override
   int get downloadCount => getPackageDirs().length + getBinaryDirs().length;
 
-  /// The URL to download the archive at [urlPath] from.
-  Uri _binaryUrl(String engineVersion, String urlPath) {
+  /// The overrides, if they hold the archive at [urlPath] of [engineVersion].
+  EngineOverrides? _overridesFor(String engineVersion, String urlPath) {
     final EngineOverrides? overrides = cache.engineOverrides;
     if (overrides != null &&
         overrides.engine == engineVersion &&
-        overrides.archives.contains(urlPath)) {
-      return overrides.urlFor(urlPath);
+        overrides.archives.containsKey(urlPath)) {
+      return overrides;
     }
-    return Uri.parse(
-      '${cache.storageBaseUrl}/flutter_infra_release/flutter/$engineVersion/$urlPath',
-    );
+    return null;
   }
 
   /// Return a list of (directory path, download URL path) tuples.
@@ -1185,11 +1202,17 @@ abstract class EngineCachedArtifact extends CachedArtifact {
       final Directory dir = fileSystem.directory(fileSystem.path.join(location.path, cacheDir));
 
       final String friendlyName = urlPath.replaceAll('/artifacts.zip', '').replaceAll('.zip', '');
-      await artifactUpdater.downloadZipArchive(
-        friendlyName,
-        _binaryUrl(engineVersion, urlPath),
-        dir,
-      );
+      final EngineOverrides? overrides = _overridesFor(engineVersion, urlPath);
+      if (overrides == null) {
+        await artifactUpdater.downloadZipArchive(friendlyName, Uri.parse(url + urlPath), dir);
+      } else {
+        await artifactUpdater.downloadVerifiedZipArchive(
+          friendlyName,
+          overrides.urlFor(urlPath),
+          dir,
+          expectedSha256: overrides.archives[urlPath]!,
+        );
+      }
 
       _makeFilesExecutable(dir, operatingSystemUtils);
     }
@@ -1225,7 +1248,7 @@ abstract class EngineCachedArtifact extends CachedArtifact {
       final String urlPath = toolsDir[1];
       exists = await cache.doesRemoteExist(
         'Checking $cacheDir tools are available...',
-        _binaryUrl(engineVersion, urlPath),
+        _overridesFor(engineVersion, urlPath)?.urlFor(urlPath) ?? Uri.parse(url + urlPath),
       );
       if (!exists) {
         return false;
@@ -1347,6 +1370,23 @@ class ArtifactUpdater {
     return _downloadArchive(artifactName, url, location, _operatingSystemUtils.unzip);
   }
 
+  /// Download a zip archive from the given [url] and unzip it to [location],
+  /// unless its SHA-256 isn't [expectedSha256].
+  Future<void> downloadVerifiedZipArchive(
+    String artifactName,
+    Uri url,
+    Directory location, {
+    required String expectedSha256,
+  }) {
+    return _downloadArchive(
+      artifactName,
+      url,
+      location,
+      _operatingSystemUtils.unzip,
+      expectedSha256: expectedSha256,
+    );
+  }
+
   /// Download a gzipped tarball from the given [url] and unpack it to [location].
   Future<void> downloadZippedTarball(String artifactName, Uri url, Directory location) {
     return _downloadArchive(artifactName, url, location, _operatingSystemUtils.unpack);
@@ -1376,8 +1416,9 @@ class ArtifactUpdater {
     String artifactName,
     Uri url,
     Directory location,
-    void Function(File, Directory) extractor,
-  ) async {
+    void Function(File, Directory) extractor, {
+    String? expectedSha256,
+  }) async {
     final String downloadPath = flattenNameSubdirs(url, _fileSystem);
     final File tempFile = _createDownloadFile(downloadPath);
     int retries = _kRetryCount;
@@ -1397,6 +1438,15 @@ class ArtifactUpdater {
 
         if (!tempFile.existsSync()) {
           throw Exception('Did not find downloaded file ${tempFile.path}');
+        }
+        if (expectedSha256 != null) {
+          final actualSha256 = sha256.convert(tempFile.readAsBytesSync()).toString();
+          if (actualSha256 != expectedSha256) {
+            tempFile.deleteSync();
+            throw Exception(
+              'The SHA-256 of $url is $actualSha256, but $expectedSha256 was expected.',
+            );
+          }
         }
         display.finish();
       } on Exception catch (err) {
