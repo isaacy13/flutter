@@ -11,7 +11,11 @@ import '../native_assets_manifest.dart';
 import 'native_assets_host.dart';
 
 // TODO(dcharkes): Fetch minimum MacOS version from somewhere. https://github.com/flutter/flutter/issues/145104
-const targetMacOSVersion = 13;
+// The oldest macOS a Flutter app runs on (the template's
+// MACOSX_DEPLOYMENT_TARGET and the engine's minimum). Building native assets
+// for a newer one makes dyld refuse to load them on the macOS versions in
+// between, so an app that runs on macOS 12 crashed at startup there.
+const targetMacOSVersion = 12;
 
 /// Extract the [Architecture] from a [CpuArch].
 Architecture getNativeMacOSArchitecture(CpuArch cpuArch) {
